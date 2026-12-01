@@ -22,7 +22,8 @@ def compress(instruction):
             capture_output=True, check=True,
         )
     except subprocess.CalledProcessError as error:
-        return db.ERROR, "", error.stderr.decode("utf-8", errors="replace")
+        detail = error.stderr.decode("utf-8", errors="replace").strip()
+        return db.ERROR, "", detail
     except OSError as error:
         return db.ERROR, "", str(error)
     return db.COMPLETED, filename, result.stdout.decode("utf-8").strip()

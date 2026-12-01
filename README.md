@@ -1,180 +1,92 @@
 # HTTP API для сжатия файлов по алгоритму LZMA2 (XZ)
 
-Практическое задание №2, вариант 19. Тема курсовой работы: веб-приложение
-с HTTP API для асинхронного сжатия файлов по алгоритму LZMA2 (XZ).
+Практическое задание №3, вариант 19. Тема курсовой №5 «Веб-приложение
+с HTTP API для асинхронного сжатия файлов по алгоритму LZMA2 (XZ)».
 
-## Общее описание
+HTTP API на Flask принимает XML-запросы и хранит задания в SQLite через
+SQLAlchemy. При создании задания сервер возвращает запись Instruction
+со статусом waiting. Отдельный процесс берёт незавершённые задания по ключу
+и запускает утилиту xzpack.py. Утилита пишет файл .xz, а процесс сохраняет
+Reply и конечный статус. Изменения статуса можно читать через SSE.
 
-Проект выполнен в три этапа:
+| Таблица | Поля |
+|---------|------|
+| Profile | key, timestamp, platform, user_agent |
+| Instruction | key, timestamp, parameter, profile, stage |
+| Reply | key, timestamp, response, stage, failure, instruction, cache_hit |
 
-1. Утилита командной строки `xzpack.py`: читает данные из стандартного
-   ввода, сжимает алгоритмом LZMA2 в формат XZ и сохраняет в файл.
-2. Веб-приложение на Flask с HTTP API в формате XML. Задача сжатия,
-   полученная через API, выполняется утилитой из этапа 1 в отдельном
-   процессе (модуль `subprocess`). Клиент к API, тестирование на основе
-   модели (`hypothesis`) и отчёт о покрытии по ветвям (`coverage`).
-3. Хранение данных в SQLite через ORM SQLAlchemy.
-
-Схема данных:
-
-| Таблица     | Поля |
-|-------------|------|
-| Profile     | key, timestamp, platform, user_agent |
-| Instruction | key, timestamp, parameter, profile (ссылка на Profile), stage |
-| Reply       | key, timestamp, response, stage, failure, instruction (ссылка на Instruction), cache_hit |
-
-Instruction это задача сжатия, в `parameter` данные для сжатия. Reply
-это её результат: путь к файлу `.xz` в `response`, `done` или `failed`
-в `stage`, текст ошибки в `failure`. Кэша в приложении нет, `cache_hit`
-всегда 0.
-
-Структура репозитория:
-
-```
-src/xzpack.py      утилита сжатия
-src/app.py         веб-приложение на Flask
-src/xmlio.py       перевод записей в XML и обратно
-src/db.py          слой доступа к данным на SQLite
-src/client.py      клиент к HTTP API
-src/demo.py        вызов всех обработчиков через клиента
-tests/test_api.py  тестирование на основе модели
-examples/          входные данные для утилиты
-```
+В поле parameter передаётся текст, который утилита получает в stdin
+в кодировке UTF-8. В response хранится путь к файлу .xz на сервере,
+в failure сообщение об ошибке. Поле cache_hit равно нулю.
 
 ## Функции и настройки
 
-### Утилита (`src/xzpack.py`)
+Утилита xzpack.py читает stdin, принимает путь к выходному файлу
+и печатает размеры до и после сжатия:
 
-```
-python src/xzpack.py ФАЙЛ_РЕЗУЛЬТАТА < входной_файл
-```
+    python src/xzpack.py results/text.xz < examples/text.txt
 
-Сжимает стандартный ввод в файл формата XZ и печатает размеры до и после
-сжатия в байтах.
-
-### HTTP API (`src/app.py`)
+Маршруты HTTP API:
 
 | № | Метод | Маршрут | Параметры запроса |
 |---|-------|---------|-------------------|
-| 1.1 | POST | `/core/api/v2/save/profile` | тело: platform, user_agent |
-| 1.2 | POST | `/core/api/v2/fetch/profile` | тело: поля для поиска |
-| 1.3 | GET | `/core/api/v2/inspect/profile` | `?key=N` |
-| 2.1 | POST | `/core/api/v2/save/instruction` | тело: parameter, profile |
-| 2.2 | POST | `/core/api/v2/fetch/instruction/:profile` | путь, тело |
-| 2.3 | GET | `/core/api/v2/inspect/instruction` | `?key=N` |
-| 3.1 | POST | `/core/api/v2/fetch/reply/:instruction` | путь, тело |
-| 3.2 | GET | `/core/api/v2/inspect/reply` | `?key=N` |
-| 4.1 | POST | `/core/api/v2/fetch/report` | нет |
+| 1.1 | POST | /core/api/v2/save/profile | XML: platform, user_agent |
+| 1.2 | POST | /core/api/v2/fetch/profile | XML: поля профиля |
+| 1.3 | GET | /core/api/v2/inspect/profile | ?key=N |
+| 2.1 | POST | /core/api/v2/save/instruction | XML: parameter, profile |
+| 2.2 | POST | /core/api/v2/fetch/instruction/:profile | profile в пути, поля в XML |
+| 2.3 | GET | /core/api/v2/inspect/instruction | ?key=N |
+| 3.1 | POST | /core/api/v2/fetch/reply/:instruction | instruction в пути, поля в XML |
+| 3.2 | GET | /core/api/v2/inspect/reply | ?key=N |
+| 4.1 | POST | /core/api/v2/fetch/report | нет |
+| 5.1 | GET | /core/api/v2/events/instruction | ?key=N, заголовок Accept: text/event-stream |
 
-`save` создаёт запись и возвращает её. Маршрут 2.1 при этом сжимает
-`parameter` утилитой и записывает результат в Reply. `fetch` возвращает
-список найденных записей, для 2.2 и 3.1 только записи Profile или
-Instruction из пути. `inspect` возвращает одну запись по ключу.
+save возвращает созданную запись. В запросе можно передать timestamp,
+иначе сервер подставит текущее время. fetch ищет совпадения по значениям
+полей, inspect читает одну запись по ключу. Отчёт возвращает parameter
+и cache_hit для Reply, записанных за последние восемь минут.
 
-При создании записи можно передать `timestamp`, иначе берётся текущее
-время. Поиск возвращает записи, у которых поля из тела совпадают
-с заданными значениями, пустое тело возвращает все записи.
+Для XML-запросов нужен Accept: text/xml, для POST ещё Content-Type:
+text/xml. При отсутствии Content-Type сервер возвращает 415. Если
+не совпал Accept, возвращается 406. Ошибки обработки идут с кодом 200
+и телом <error><message>…</message></error>.
 
-Отчёт 4.1: параметр задачи и `cache_hit` для всех Reply за последние
-8 минут, формула (19):
+Для SSE первым приходит текущий статус. Дальше сервер отправляет
+изменения. После статуса completed или error поток закрывается.
 
-```
-π[I.parameter, R.cache_hit] ( I ⟖[I.key = R.instruction] ( σ[R.timestamp > now − 8 min] R ) )
-```
+| Модуль | Функции |
+|--------|---------|
+| db.py | connect открывает SQLite. create_profile и create_instruction создают записи. get_* читают по ключу. find_* ищут по полям. select_recent_replies строит отчёт. take_instruction берёт первую задачу. finish_instruction сохраняет Reply и статус одной транзакцией. reset очищает БД для тестов. |
+| worker.py | run запускает цикл обработки. step обрабатывает одну задачу или ждёт при пустой очереди. compress передаёт параметр утилите через stdin. |
+| client.py | ApiClient(url) хранит адрес сервера. Методы core_api_v2_* соответствуют XML-маршрутам из таблицы. send возвращает код и тело ответа. |
+| xmlio.py | dump и load переводят запись между словарём и XML, dump_list и load_list работают со списками записей. |
 
-Формат XML: запись `<profile><key>1</key><platform>linux</platform>…</profile>`,
-список `<profiles>…</profiles>`, отчёт `<report><row>…</row></report>`,
-ошибка `<error><message>…</message></error>`.
-
-Коды ответов:
-
-| Код | Когда |
-|-----|-------|
-| 415 | у POST, PUT, PATCH нет заголовка `Content-Type: text/xml` |
-| 406 | нет заголовка `Accept: text/xml` |
-| 200 | во всех остальных случаях |
-
-Если нет обоих заголовков, возвращается 415. Ошибки обработки (записи
-с таким ключом нет, некорректный XML, нет обязательного поля) приходят
-с кодом 200 и телом `<error><message>…</message></error>`.
-
-Сервер слушает `127.0.0.1:5019`, данные хранит в `data.sqlite`, сжатые
-файлы кладёт в `results/`. Тестовый режим без запуска утилиты:
-переменная окружения `XZ_FAKE=1`.
-
-### Слой данных (`src/db.py`)
-
-Таблицы описаны классами SQLAlchemy `Profile`, `Instruction`, `Reply`.
-
-| Функция | Назначение |
-|---------|------------|
-| `connect(url)` | подключиться к базе и создать таблицы |
-| `create_profile`, `create_instruction`, `create_reply` | создать запись |
-| `get_profile`, `get_instruction`, `get_reply` | запись по ключу, иначе `ModelError` |
-| `find_profiles`, `find_instructions`, `find_replies` | поиск по значениям полей |
-| `select_recent_replies` | отчёт по формуле (19) |
-| `reset` | удалить все записи |
-
-### Клиент (`src/client.py`)
-
-Класс `ApiClient(url)`. Имена методов повторяют маршруты, «/» заменён
-на «_»: `core_api_v2_save_profile`, `core_api_v2_fetch_profile`,
-`core_api_v2_inspect_profile`, `core_api_v2_save_instruction`,
-`core_api_v2_fetch_instruction`, `core_api_v2_inspect_instruction`,
-`core_api_v2_fetch_reply`, `core_api_v2_inspect_reply`,
-`core_api_v2_fetch_report`. Если код ответа не 200 или в теле
-`<error>`, выбрасывается `ApiError`.
+Сервер слушает 127.0.0.1:5019. База data.sqlite, файлы results/<key>.xz
+и журнал journal.log находятся в каталоге запуска. Аргумент --interval N
+задаёт интервал при пустой очереди, по умолчанию одна секунда.
 
 ## Сборка и запуск
 
-```
-make install    # виртуальное окружение и зависимости
-make examples   # утилита на пяти примерах
-make server     # запуск веб-приложения
-make demo       # все обработчики через клиента (в другом терминале)
-make test       # тесты на основе модели и отчёт о покрытии
-make lint       # проверка стиля flake8
-```
+    make install       # виртуальное окружение и зависимости
+    make examples      # утилита на пяти примерах
+    make server N=1    # сервер и фоновый процесс
+    make demo          # два входных файла по HTTP и SSE, нужен curl
+    make lint          # проверка flake8
+    make test-base     # текущие проверки сервера и отчёт по ветвям
+    make test-client   # проверка submit_and_wait по HTTP и SSE
+    make test          # полный прогон и отчёт по ветвям
+
+Запускать make demo в другом терминале после make server.
 
 ## Примеры использования
 
-`make examples`, размеры до и после сжатия:
+На чистой базе make demo показывает статус сразу после POST, события
+SSE, путь файла и число байтов. В конце каждого примера демо распаковывает
+.xz и сравнивает его содержимое с исходным файлом.
 
-| Вход | До | После |
-|------|----|-------|
-| `examples/text.txt` | 617 | 408 |
-| `examples/profiles.json` | 5 878 | 468 |
-| `examples/access.csv` | 25 200 | 728 |
-| 4 КБ случайных байт | 4 096 | 4 156 |
-| пустой ввод | 0 | 32 |
+    curl -N -H 'Accept: text/event-stream' \
+        'http://127.0.0.1:5019/core/api/v2/events/instruction?key=1'
 
-Распаковка стандартной утилитой: `xz -dc results/text.xz`.
-
-Запросы через curl:
-
-```
-curl -X POST http://127.0.0.1:5019/core/api/v2/save/profile \
-     -H "Content-Type: text/xml" -H "Accept: text/xml" \
-     -d "<profile><platform>linux</platform><user_agent>curl</user_agent></profile>"
-
-curl -X POST http://127.0.0.1:5019/core/api/v2/save/instruction \
-     -H "Content-Type: text/xml" -H "Accept: text/xml" \
-     -d "<instruction><parameter>привет</parameter><profile>1</profile></instruction>"
-
-curl "http://127.0.0.1:5019/core/api/v2/inspect/reply?key=1" -H "Accept: text/xml"
-```
-
-Через клиента:
-
-```python
-from client import ApiClient
-
-api = ApiClient("http://127.0.0.1:5019")
-profile = api.core_api_v2_save_profile("linux", "Firefox")
-task = api.core_api_v2_save_instruction("привет", profile["key"])
-print(api.core_api_v2_fetch_reply(task["key"]))
-print(api.core_api_v2_fetch_report())
-```
-
-`make test` выводит отчёт о покрытии: 100 % строк и ветвей во всех
-модулях API.
+Метод клиента для этапа 2: async submit_and_wait(parameter, profile).
+Он создаёт задачу, слушает SSE до completed или error и возвращает
+словарь Reply. Проверка метода запускается через make test-client.

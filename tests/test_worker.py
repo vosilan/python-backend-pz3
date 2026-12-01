@@ -1,12 +1,18 @@
 """Проверки очереди, утилиты XZ и журнала."""
 
+import io
 import logging
 import lzma
+import sys
 from pathlib import Path
+
+import pytest
 
 from app import app
 import db
 import worker
+from client import ApiClient
+from xzpack import main
 
 
 def test_save_only_queues_work(queue):
@@ -54,3 +60,55 @@ def test_worker_waits_if_queue_is_empty(queue, monkeypatch):
     monkeypatch.setattr(worker.time, 'sleep', waits.append)
     worker.step(3)
     assert waits == [3]
+
+
+def test_worker_handles_missing_executable(queue, monkeypatch):
+    monkeypatch.setattr(worker.sys, 'executable', '/missing/python')
+    task = db.create_instruction('abc', queue, db.WAITING)
+    worker.step(0)
+    reply, = db.find_replies(task['key'], {})
+    assert reply['stage'] == db.ERROR
+    assert '/missing/python' in reply['failure']
+
+
+def test_worker_run_opens_own_connection_and_journal(queue, monkeypatch):
+    monkeypatch.setattr(worker.db, 'DATABASE', 'sqlite:///test.sqlite')
+    visited = []
+
+    def stop_after_step(interval):
+        visited.append(interval)
+        raise StopIteration
+
+    monkeypatch.setattr(worker, 'step', stop_after_step)
+    with pytest.raises(StopIteration):
+        worker.run(2)
+    assert visited == [2]
+
+
+def test_xzpack_cli(tmp_path, monkeypatch, capsys):
+    data = b'XZ ' * 25
+    output = tmp_path / 'results' / 'text.xz'
+    stdin = io.TextIOWrapper(io.BytesIO(data))
+    monkeypatch.setattr(sys, 'stdin', stdin)
+    monkeypatch.setattr(sys, 'argv', ['xzpack.py', str(output)])
+    main()
+    assert lzma.decompress(output.read_bytes()) == data
+    assert capsys.readouterr().out.split() == [
+        str(len(data)), str(output.stat().st_size),
+    ]
+
+
+def test_reply_endpoint_returns_saved_reply(queue, monkeypatch):
+    task = db.create_instruction('abc', queue, db.WAITING)
+    db.finish_instruction(task['key'], db.COMPLETED, 'result.xz', '')
+    api = ApiClient('http://localhost')
+
+    def request(method, path, body, headers=None):
+        response = app.test_client().open(
+            path, method=method, data=body,
+            headers=headers or {'Accept': 'text/xml'},
+        )
+        return response.status_code, response.data
+
+    monkeypatch.setattr(api, 'send', request)
+    assert api.core_api_v2_inspect_reply(1) == db.get_reply(1)

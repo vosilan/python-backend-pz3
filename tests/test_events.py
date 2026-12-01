@@ -1,5 +1,10 @@
 """Проверки формата потока статусов и переходов фоновой задачи."""
 
+from argparse import ArgumentTypeError
+from unittest.mock import Mock
+
+import pytest
+
 import app as web
 from app import app
 import db
@@ -49,3 +54,25 @@ def test_events_require_sse_accept(queue):
         headers={'Accept': 'text/xml'},
     )
     assert response.status_code == 406
+
+
+def test_interval_parser():
+    assert web.positive_seconds('0.4') == 0.4
+    with pytest.raises(ArgumentTypeError):
+        web.positive_seconds('0')
+    with pytest.raises(ArgumentTypeError):
+        web.positive_seconds('inf')
+
+
+def test_server_starts_and_stops_worker(queue, monkeypatch):
+    monkeypatch.setattr(web.store, 'DATABASE', 'sqlite:///test.sqlite')
+    monkeypatch.setattr(web, 'Process', process := Mock())
+    monkeypatch.setattr(web.app, 'run', run := Mock())
+    monkeypatch.setattr('sys.argv', ['app.py', '--interval', '2'])
+    web.main()
+    process.assert_called_once_with(target=web.worker.run, args=(2.0,))
+    lifecycle = process.return_value
+    lifecycle.start.assert_called_once_with()
+    run.assert_called_once_with(port=web.PORT)
+    lifecycle.terminate.assert_called_once_with()
+    lifecycle.join.assert_called_once_with()

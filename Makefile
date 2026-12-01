@@ -1,7 +1,8 @@
 PYTHON ?= .venv/bin/python
 XZPACK = $(PYTHON) src/xzpack.py
+N ?= 1
 
-.PHONY: install examples server demo test lint
+.PHONY: install examples server demo test test-base test-client lint
 
 install:
 	python3 -m venv .venv
@@ -15,7 +16,7 @@ examples:
 	$(XZPACK) results/empty.xz < /dev/null
 
 server:
-	$(PYTHON) src/app.py
+	$(PYTHON) src/app.py --interval $(N)
 
 demo:
 	$(PYTHON) src/demo.py
@@ -23,6 +24,13 @@ demo:
 test:
 	$(PYTHON) -m coverage run -m pytest
 	$(PYTHON) -m coverage report
+
+test-base:
+	$(PYTHON) -m coverage run -m pytest --ignore=tests/test_async_client.py
+	$(PYTHON) -m coverage report
+
+test-client:
+	$(PYTHON) -m pytest -q tests/test_async_client.py
 
 lint:
 	$(PYTHON) -m flake8 src tests
