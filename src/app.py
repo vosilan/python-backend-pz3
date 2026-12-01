@@ -6,6 +6,7 @@
 
 import argparse
 import logging
+import time
 from multiprocessing import Process
 from xml.etree.ElementTree import ParseError
 
@@ -17,6 +18,10 @@ import xmlio
 
 PREFIX = "/core/api/v2"
 XML = "text/xml"
+EVENT_STREAM = "text/event-stream"
+EVENT_INTERVAL = 0.1
+TERMINAL_STAGES = (store.COMPLETED, store.ERROR)
+LEGACY_STAGES = {"done": store.COMPLETED, "failed": store.ERROR}
 BODY_METHODS = ("POST", "PUT", "PATCH")
 PORT = 5019
 MIN_INTERVAL = 0
@@ -46,7 +51,8 @@ def check_headers():
     """
     if request.method in BODY_METHODS and request.mimetype != XML:
         return xml_error(415, "Не хватает Content-Type")
-    if XML not in request.accept_mimetypes.values():
+    accepted = EVENT_STREAM if request.endpoint == "events" else XML
+    if accepted not in request.accept_mimetypes.values():
         return xml_error(406, "Не хватает Accept")
     return None
 
@@ -145,6 +151,29 @@ def fetch_report():
     return xml_response(xmlio.dump_list("row", rows, "report"))
 
 
+def watch_instruction(key):
+    """Отправлять текущий статус и его изменения до завершения задачи."""
+    previous = None
+    while True:
+        stage = store.get_instruction(key)["stage"]
+        stage = LEGACY_STAGES.get(stage, stage)
+        if stage != previous:
+            yield f"data: {stage}\n\n"
+        if stage in TERMINAL_STAGES:
+            return
+        previous = stage
+        time.sleep(EVENT_INTERVAL)
+
+
+@app.get(PREFIX + "/events/instruction")
+def events():
+    """Открыть поток SSE для задачи с ключом из строки запроса."""
+    key = key_from_query()
+    store.get_instruction(key)
+    return Response(watch_instruction(key), mimetype=EVENT_STREAM,
+                    headers={"Cache-Control": "no-cache"})
+
+
 def positive_seconds(value):
     """Прочитать положительный интервал опроса."""
     seconds = float(value)
@@ -161,6 +190,7 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(filename="journal.log", level=logging.INFO,
                         format="%(asctime)s %(message)s")
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
     store.connect(store.DATABASE)
     process = Process(target=worker.run, args=(args.interval,))
     process.start()
