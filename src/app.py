@@ -1,28 +1,27 @@
 """HTTP API на Flask: обработчики из табл. 19 варианта
 
 Тело запросов и ответов в XML. Данные хранятся в SQLite (db.py).
-Задача сжатия выполняется утилитой xzpack.py в отдельном процессе,
-в тестовом режиме (XZ_FAKE=1) процесс не запускается
+Отдельный процесс забирает задачи сжатия из SQLite.
 """
 
-import os
-import subprocess
-import sys
-import uuid
-from pathlib import Path
+import argparse
+import logging
+from multiprocessing import Process
 from xml.etree.ElementTree import ParseError
 
 from flask import Flask, Response, request
 
 import db as store
+import worker
 import xmlio
 
 PREFIX = "/core/api/v2"
 XML = "text/xml"
 BODY_METHODS = ("POST", "PUT", "PATCH")
-XZPACK = Path(__file__).with_name("xzpack.py")
-RESULTS = "results"
 PORT = 5019
+MIN_INTERVAL = 0
+DEFAULT_INTERVAL = 1
+JOURNAL = logging.getLogger(__name__)
 
 app = Flask(__name__)
 
@@ -64,27 +63,6 @@ def request_error(error):
     return xml_error(200, f"{type(error).__name__}: {error}")
 
 
-def compress(parameter):
-    """Сжать строку утилитой xzpack.py, вернуть (stage, response, failure)"""
-    filename = f'{RESULTS}/{uuid.uuid4().hex}.xz'
-    result = subprocess.run([sys.executable, XZPACK, filename],
-                            input=parameter.encode('utf-8'),
-                            capture_output=True)
-    if result.returncode:
-        return "failed", "", result.stderr.decode('utf-8')
-    return "done", filename, ""
-
-
-def fake_compress(parameter):
-    """Тестовый режим: результат без запуска утилиты"""
-    return "done", "fake.xz", ""
-
-
-app.config["COMPRESS"] = (
-    fake_compress if os.environ.get("XZ_FAKE") else compress
-)
-
-
 def one(tag, record):
     """Ответ с одной записью"""
     return xml_response(xmlio.dump(tag, record))
@@ -124,17 +102,13 @@ def inspect_profile():
 
 @app.post(PREFIX + "/save/instruction")
 def save_instruction():
-    """2.1 Создать Instruction, выполнить сжатие и записать Reply"""
+    """2.1 Поставить Instruction в очередь."""
     data = xmlio.load(request.get_data())
-    store.get_profile(data["profile"])
-    stage, response, failure = app.config["COMPRESS"](data["parameter"])
     instruction = store.create_instruction(
-        data["parameter"], data["profile"], stage, data.get("timestamp")
+        data["parameter"], data["profile"], store.WAITING,
+        data.get("timestamp"),
     )
-    store.create_reply(
-        response, stage, failure, instruction["key"], 0,
-        instruction["timestamp"],
-    )
+    JOURNAL.info("Instruction %s: %s", instruction["key"], store.WAITING)
     return one("instruction", instruction)
 
 
@@ -171,10 +145,30 @@ def fetch_report():
     return xml_response(xmlio.dump_list("row", rows, "report"))
 
 
+def positive_seconds(value):
+    """Прочитать положительный интервал опроса."""
+    seconds = float(value)
+    if not MIN_INTERVAL < seconds < float("inf"):
+        raise argparse.ArgumentTypeError("N должен быть больше нуля")
+    return seconds
+
+
 def main():
-    """Подключить базу и запустить сервер"""
-    store.connect("sqlite:///data.sqlite")
-    app.run(port=PORT)
+    """Открыть общую SQLite и запустить сервер с фоновым процессом."""
+    parser = argparse.ArgumentParser(description="HTTP API для сжатия XZ")
+    parser.add_argument("--interval", metavar="N", type=positive_seconds,
+                        default=DEFAULT_INTERVAL, help="интервал в секундах")
+    args = parser.parse_args()
+    logging.basicConfig(filename="journal.log", level=logging.INFO,
+                        format="%(asctime)s %(message)s")
+    store.connect(store.DATABASE)
+    process = Process(target=worker.run, args=(args.interval,))
+    process.start()
+    try:
+        app.run(port=PORT)
+    finally:
+        process.terminate()
+        process.join()
 
 
 if __name__ == "__main__":

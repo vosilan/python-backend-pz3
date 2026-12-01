@@ -63,7 +63,7 @@ class ApiClient:
         return xmlio.load(answer)
 
     def core_api_v2_save_instruction(self, parameter, profile, timestamp=None):
-        """2.1 Создать Instruction, сервер сразу выполняет сжатие"""
+        """2.1 Поставить Instruction в очередь сжатия"""
         body = xmlio.dump("instruction", {
             "parameter": parameter, "profile": profile,
             "timestamp": timestamp,

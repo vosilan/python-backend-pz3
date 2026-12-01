@@ -13,6 +13,12 @@ from sqlalchemy.orm import (
 )
 
 RECENT_SECONDS = 8 * 60
+DATABASE = "sqlite:///data.sqlite"
+WAITING = "waiting"
+EXECUTING = "executing"
+COMPLETED = "completed"
+ERROR = "error"
+NO_CACHE_HIT = 0
 
 
 class ModelError(Exception):
@@ -150,6 +156,30 @@ def create_instruction(parameter, profile, stage, timestamp=None):
     ))
 
 
+def take_instruction():
+    """Взять первую незавершённую задачу для единственного процесса."""
+    query = (select(Instruction)
+             .where(Instruction.stage.in_((WAITING, EXECUTING)))
+             .order_by(Instruction.key).limit(1))
+    with session_factory.begin() as session:
+        row = session.scalar(query)
+        if row is None:
+            return None
+        row.stage = EXECUTING
+        return _record_to_dict(row)
+
+
+def finish_instruction(key, stage, response, failure):
+    """Записать Reply и конечный статус Instruction одной транзакцией."""
+    with session_factory.begin() as session:
+        instruction = session.get(Instruction, key)
+        instruction.stage = stage
+        session.add(Reply(
+            timestamp=now(), response=response, stage=stage, failure=failure,
+            instruction=key, cache_hit=NO_CACHE_HIT,
+        ))
+
+
 def get_instruction(key):
     """Запись Instruction по ключу"""
     return _get(Instruction, key)
@@ -158,17 +188,6 @@ def get_instruction(key):
 def find_instructions(profile, filters):
     """Поиск Instruction одного Profile по значениям полей"""
     return _find(Instruction, {**filters, "profile": profile})
-
-
-def create_reply(
-    response, stage, failure, instruction, cache_hit, timestamp=None
-):
-    """Создать запись Reply для существующей Instruction"""
-    get_instruction(instruction)
-    return _insert(Reply(
-        timestamp=_stamp(timestamp), response=response, stage=stage,
-        failure=failure, instruction=instruction, cache_hit=cache_hit,
-    ))
 
 
 def get_reply(key):

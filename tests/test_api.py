@@ -1,7 +1,7 @@
 """Тестирование HTTP API на основе модели
 
-Сервер работает в фоновом потоке в тестовом режиме (без запуска
-утилиты сжатия). ApiMachine выполняет одни и те же действия над
+Сервер работает в фоновом потоке. Очередь в этих сценариях
+не обрабатывается. ApiMachine выполняет одни и те же действия над
 сервером через клиента и над упрощённой моделью на списках словарей,
 затем сравнивает результаты
 """
@@ -21,7 +21,6 @@ import app as web
 from client import PREFIX, ApiClient, ApiError
 
 web.store.connect(f"sqlite:///{tempfile.mkdtemp()}/test.sqlite")
-web.app.config["COMPRESS"] = web.fake_compress
 SERVER = make_server("127.0.0.1", 0, web.app)
 threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 URL = f"http://127.0.0.1:{SERVER.server_port}"
@@ -95,21 +94,15 @@ class ApiMachine(RuleBasedStateMachine):
 
     @rule(target=instructions, profile=profiles, parameter=texts, age=ages)
     def save_instruction(self, profile, parameter, age):
-        """2.1 Создать Instruction, в модель попадает и её Reply"""
+        """2.1 Поставить Instruction в очередь"""
         fields = {
             "timestamp": stamp(age), "parameter": parameter,
-            "profile": profile, "stage": "done",
+            "profile": profile, "stage": "waiting",
         }
         result = self.client.core_api_v2_save_instruction(
             parameter, profile, fields["timestamp"]
         )
         row = self.remember("instruction", result, fields)
-        self.expected["reply"].append({
-            "key": len(self.expected["reply"]) + 1,
-            "timestamp": row["timestamp"], "response": "fake.xz",
-            "stage": "done", "failure": "", "instruction": row["key"],
-            "cache_hit": 0,
-        })
         return row["key"]
 
     @rule(parameter=texts)
@@ -160,12 +153,10 @@ class ApiMachine(RuleBasedStateMachine):
 
     @rule(instruction=instructions)
     def inspect_instruction_and_reply(self, instruction):
-        """2.3 и 3.2 Instruction и Reply по ключу совпадают с моделью"""
+        """2.3 Сверить Instruction по ключу с моделью"""
         expected = self.expected["instruction"][instruction - 1]
         result = self.client.core_api_v2_inspect_instruction(instruction)
         assert result == expected
-        expected = self.expected["reply"][instruction - 1]
-        assert self.client.core_api_v2_inspect_reply(instruction) == expected
 
     @rule(path=get_paths, query=st.sampled_from(["?key=0", "?key=x", ""]))
     def inspect_missing(self, path, query):
