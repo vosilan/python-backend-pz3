@@ -4,6 +4,7 @@
 /core/api/v2/save/profile превратился в core_api_v2_save_profile
 """
 
+import asyncio
 import urllib.error
 import urllib.request
 from http import HTTPStatus
@@ -12,6 +13,9 @@ import xmlio
 
 PREFIX = "/core/api/v2"
 XML_HEADERS = {"Content-Type": "text/xml", "Accept": "text/xml"}
+EVENT_STREAM = "text/event-stream"
+EVENT_TIMEOUT = 10
+TERMINAL_EVENTS = (b"data: completed", b"data: error")
 
 
 class ApiError(Exception):
@@ -95,3 +99,30 @@ class ApiClient:
     def core_api_v2_fetch_report(self):
         """4.1 Отчёт по формуле (19)"""
         return xmlio.load_list(self._call("POST", "/fetch/report"))
+
+    async def submit_and_wait(self, parameter, profile):
+        """Поставить задачу в очередь и вернуть Reply после события SSE."""
+        return await asyncio.to_thread(
+            self._submit_and_wait, parameter, profile,
+        )
+
+    def _submit_and_wait(self, parameter, profile):
+        """Прочитать поток до конечного статуса и запросить результат."""
+        task = self.core_api_v2_save_instruction(parameter, profile)
+        key = task["key"]
+        request = urllib.request.Request(
+            f"{self.url}{PREFIX}/events/instruction?key={key}",
+            headers={"Accept": EVENT_STREAM},
+        )
+
+        with urllib.request.urlopen(request, timeout=EVENT_TIMEOUT) as stream:
+            if stream.headers.get_content_type() != EVENT_STREAM:
+                raise ApiError("Сервер не открыл поток SSE")
+            for line in stream:
+                if line.strip() in TERMINAL_EVENTS:
+                    break
+            else:
+                raise ApiError("Поток SSE закрыт до завершения задачи")
+
+        reply, = self.core_api_v2_fetch_reply(key)
+        return reply
