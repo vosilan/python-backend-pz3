@@ -13,4 +13,5 @@ htmlcov/
 .DS_Store
 results/
 *.sqlite
+*.sqlite-*
 *.xz

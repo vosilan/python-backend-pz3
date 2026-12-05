@@ -87,6 +87,20 @@ SSE, путь файла и число байтов. В конце каждог�
     curl -N -H 'Accept: text/event-stream' \
         'http://127.0.0.1:5019/core/api/v2/events/instruction?key=1'
 
-Метод клиента для этапа 2: async submit_and_wait(parameter, profile).
-Он создаёт задачу, слушает SSE до completed или error и возвращает
-словарь Reply. Проверка метода запускается через make test-client.
+Корутина ApiClient.submit_and_wait(parameter, profile) создаёт задачу,
+ждёт конечного статуса по SSE и возвращает запись Reply. При ошибке
+утилиты в failure будет сообщение, а response останется пустым.
+
+    PYTHONPATH=src .venv/bin/python - <<'PYCODE'
+    import asyncio
+    from client import ApiClient
+
+    api = ApiClient("http://127.0.0.1:5019")
+    profile = api.core_api_v2_save_profile("local", "example")
+    reply = asyncio.run(api.submit_and_wait("Привет, XZ!", profile["key"]))
+    print(reply)
+    PYCODE
+
+Команда make test проверяет API, фоновый процесс и SSE-клиент. В отчёт
+coverage входят шесть модулей приложения. Сценарий demo.py запускается
+отдельно через make demo.

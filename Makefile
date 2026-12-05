@@ -23,7 +23,7 @@ demo:
 
 test:
 	$(PYTHON) -m coverage run -m pytest
-	$(PYTHON) -m coverage report
+	$(PYTHON) -m coverage report --fail-under=100
 
 test-base:
 	$(PYTHON) -m coverage run -m pytest --ignore=tests/test_async_client.py

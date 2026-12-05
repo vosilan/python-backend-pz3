@@ -9,8 +9,9 @@ from threading import Thread
 import pytest
 from werkzeug.serving import make_server
 
+import app as web
 from app import app
-from client import ApiClient
+from client import ApiClient, ApiError
 import db
 import worker
 
@@ -84,3 +85,19 @@ def test_submit_and_wait_returns_failure(live_api):
     assert reply['stage'] == db.ERROR
     assert reply['response'] == ''
     assert 'FileExistsError' in reply['failure']
+
+
+def test_submit_and_wait_rejects_early_eof(live_api, monkeypatch):
+    client, profile, _ = live_api
+    monkeypatch.setattr(
+        web, 'watch_instruction', lambda key: iter(('data: waiting\n\n',)),
+    )
+    with pytest.raises(ApiError, match='закрыт до завершения'):
+        asyncio.run(client.submit_and_wait('abc', profile))
+
+
+def test_submit_and_wait_requires_event_stream(live_api, monkeypatch):
+    client, profile, _ = live_api
+    monkeypatch.setitem(app.view_functions, 'events', lambda: 'plain')
+    with pytest.raises(ApiError, match='не открыл поток'):
+        asyncio.run(client.submit_and_wait('abc', profile))
