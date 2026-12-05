@@ -49,19 +49,19 @@ save возвращает созданную запись. В запросе м�
 Для XML-запросов нужен Accept: text/xml, для POST ещё Content-Type:
 text/xml. При отсутствии Content-Type сервер возвращает 415. Если
 не совпал Accept, возвращается 406. Ошибки обработки идут с кодом 200
-и телом <error><message>…</message></error>.
+и телом `<error><message>…</message></error>`.
 
 Для SSE первым приходит текущий статус. Дальше сервер отправляет
 изменения. После статуса completed или error поток закрывается.
 
 | Модуль | Функции |
 |--------|---------|
-| db.py | connect открывает SQLite. create_profile и create_instruction создают записи. get_* читают по ключу. find_* ищут по полям. select_recent_replies строит отчёт. take_instruction берёт первую задачу. finish_instruction сохраняет Reply и статус одной транзакцией. reset очищает БД для тестов. |
+| db.py | connect открывает SQLite. create_profile и create_instruction создают записи. `get_*` читают по ключу. `find_*` ищут по полям. select_recent_replies строит отчёт. take_instruction берёт первую задачу. finish_instruction сохраняет Reply и статус одной транзакцией. reset очищает БД для тестов. |
 | worker.py | run запускает цикл обработки. step обрабатывает одну задачу или ждёт при пустой очереди. compress передаёт параметр утилите через stdin. |
-| client.py | ApiClient(url) хранит адрес сервера. Методы core_api_v2_* соответствуют XML-маршрутам из таблицы. send возвращает код и тело ответа. |
+| client.py | ApiClient(url) хранит адрес сервера. Методы `core_api_v2_*` соответствуют XML-маршрутам из таблицы. send возвращает код и тело ответа. |
 | xmlio.py | dump и load переводят запись между словарём и XML, dump_list и load_list работают со списками записей. |
 
-Сервер слушает 127.0.0.1:5019. База data.sqlite, файлы results/<key>.xz
+Сервер слушает 127.0.0.1:5019. База data.sqlite, файлы `results/<key>.xz`
 и журнал journal.log находятся в каталоге запуска. Аргумент --interval N
 задаёт интервал при пустой очереди, по умолчанию одна секунда.
 
