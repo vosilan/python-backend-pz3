@@ -1,108 +1,165 @@
-# HTTP API для сжатия файлов по алгоритму LZMA2 (XZ)
+# HTTP API для асинхронного сжатия файлов по алгоритму LZMA2 (XZ)
 
-Практическое задание №3, вариант 19. Тема курсовой №5 «Веб-приложение
-с HTTP API для асинхронного сжатия файлов по алгоритму LZMA2 (XZ)».
+Практическое задание №3, вариант 19. Тема курсовой работы №5.
 
-HTTP API на Flask принимает XML-запросы и хранит задания в SQLite через
-SQLAlchemy. При создании задания сервер возвращает запись Instruction
-со статусом waiting. Отдельный процесс берёт незавершённые задания по ключу
-и запускает утилиту xzpack.py. Утилита пишет файл .xz, а процесс сохраняет
-Reply и конечный статус. Изменения статуса можно читать через SSE.
+## Общее описание
 
-| Таблица | Поля |
-|---------|------|
-| Profile | key, timestamp, platform, user_agent |
-| Instruction | key, timestamp, parameter, profile, stage |
-| Reply | key, timestamp, response, stage, failure, instruction, cache_hit |
+Продолжение [ПЗ2](https://github.com/vosilan/python-backend-pz2). Сервер
+на Flask принимает задачи сжатия и сохраняет их в SQLite через
+SQLAlchemy. Фоновый процесс запускает `xzpack.py`, а клиент следит за
+статусом через Server-Sent Events (SSE).
 
-В поле parameter передаётся текст, который утилита получает в stdin
-в кодировке UTF-8. В response хранится путь к файлу .xz на сервере,
-в failure сообщение об ошибке. Поле cache_hit равно нулю.
+1. `POST /core/api/v2/save/instruction` создаёт задачу со статусом `waiting`.
+   Фоновый процесс сжимает данные и записывает результат.
+2. Клиент `submit_and_wait` создаёт задачу, ждёт конечного статуса по SSE
+   и возвращает запись `Reply`.
+3. Интеграционные тесты проверяют HTTP API, сжатие и ожидание по SSE.
+   Команда `make test` выводит отчёт о покрытии по ветвям.
+
+Структура репозитория:
+
+```text
+src/app.py                  HTTP API и поток SSE
+src/db.py                   операции с SQLite
+src/worker.py               фоновый процесс
+src/xzpack.py               сжатие stdin в XZ
+src/xmlio.py                запись и чтение XML
+src/client.py               клиент HTTP API
+src/demo.py                 два примера сжатия через API
+tests/                      модельные и интеграционные тесты
+examples/                   входные файлы
+```
 
 ## Функции и настройки
 
-Утилита xzpack.py читает stdin, принимает путь к выходному файлу
-и печатает размеры до и после сжатия:
+### Утилита (`src/xzpack.py`)
 
-    python src/xzpack.py results/text.xz < examples/text.txt
+```sh
+.venv/bin/python src/xzpack.py results/text.xz < examples/text.txt
+```
 
-Маршруты HTTP API:
+Утилита читает данные из стандартного ввода, пишет файл `.xz` и печатает
+два числа в байтах: размер исходных данных и размер результата.
+
+### HTTP API (`src/app.py`)
 
 | № | Метод | Маршрут | Параметры запроса |
 |---|-------|---------|-------------------|
-| 1.1 | POST | /core/api/v2/save/profile | XML: platform, user_agent |
-| 1.2 | POST | /core/api/v2/fetch/profile | XML: поля профиля |
-| 1.3 | GET | /core/api/v2/inspect/profile | ?key=N |
-| 2.1 | POST | /core/api/v2/save/instruction | XML: parameter, profile |
-| 2.2 | POST | /core/api/v2/fetch/instruction/:profile | profile в пути, поля в XML |
-| 2.3 | GET | /core/api/v2/inspect/instruction | ?key=N |
-| 3.1 | POST | /core/api/v2/fetch/reply/:instruction | instruction в пути, поля в XML |
-| 3.2 | GET | /core/api/v2/inspect/reply | ?key=N |
-| 4.1 | POST | /core/api/v2/fetch/report | нет |
-| 5.1 | GET | /core/api/v2/events/instruction | ?key=N, заголовок Accept: text/event-stream |
+| 1.1 | POST | `/core/api/v2/save/profile` | XML: `platform`, `user_agent` |
+| 1.2 | POST | `/core/api/v2/fetch/profile` | поля профиля в XML |
+| 1.3 | GET | `/core/api/v2/inspect/profile` | `?key=N` |
+| 2.1 | POST | `/core/api/v2/save/instruction` | XML: `parameter`, `profile` |
+| 2.2 | POST | `/core/api/v2/fetch/instruction/:profile` | ключ профиля в пути, поля в XML |
+| 2.3 | GET | `/core/api/v2/inspect/instruction` | `?key=N` |
+| 3.1 | POST | `/core/api/v2/fetch/reply/:instruction` | ключ задачи в пути, поля в XML |
+| 3.2 | GET | `/core/api/v2/inspect/reply` | `?key=N` |
+| 4.1 | POST | `/core/api/v2/fetch/report` | пустое тело |
+| 5.1 | GET | `/core/api/v2/events/instruction` | `?key=N`, `Accept: text/event-stream` |
 
-save возвращает созданную запись. В запросе можно передать timestamp,
-иначе сервер подставит текущее время. fetch ищет совпадения по значениям
-полей, inspect читает одну запись по ключу. Отчёт возвращает parameter
-и cache_hit для Reply, записанных за последние восемь минут.
+`save` возвращает созданную запись. В запросе можно передать `timestamp`,
+по умолчанию берётся время сервера. `fetch` ищет совпадения по значениям
+полей, `inspect` читает запись по ключу. Отчёт возвращает `parameter` и
+`cache_hit` для записей `Reply` за последние восемь минут.
 
-Для XML-запросов нужен Accept: text/xml, для POST ещё Content-Type:
-text/xml. При отсутствии Content-Type сервер возвращает 415. Если
-не совпал Accept, возвращается 406. Ошибки обработки идут с кодом 200
-и телом `<error><message>…</message></error>`.
+У XML-маршрутов заголовок `Accept: text/xml`, у POST ещё
+`Content-Type: text/xml`. При неверном `Content-Type` сервер возвращает
+`415`, при неверном `Accept` возвращает `406`. Ошибка обработки приходит
+с кодом `200` и телом `<error><message>…</message></error>`.
 
-Для SSE первым приходит текущий статус. Дальше сервер отправляет
-изменения. После статуса completed или error поток закрывается.
+В потоке SSE первым приходит текущий статус. Дальше сервер отправляет
+изменения, которые успел прочитать из базы. После `completed` или `error`
+соединение закрывается.
 
-| Модуль | Функции |
-|--------|---------|
-| db.py | connect открывает SQLite. create_profile и create_instruction создают записи. `get_*` читают по ключу. `find_*` ищут по полям. select_recent_replies строит отчёт. take_instruction берёт первую задачу. finish_instruction сохраняет Reply и статус одной транзакцией. reset очищает БД для тестов. |
-| worker.py | run запускает цикл обработки. step обрабатывает одну задачу или ждёт при пустой очереди. compress передаёт параметр утилите через stdin. |
-| client.py | ApiClient(url) хранит адрес сервера. Методы `core_api_v2_*` соответствуют XML-маршрутам из таблицы. send возвращает код и тело ответа. |
-| xmlio.py | dump и load переводят запись между словарём и XML, dump_list и load_list работают со списками записей. |
+### Слой данных (`src/db.py`)
 
-Сервер слушает 127.0.0.1:5019. База data.sqlite, файлы `results/<key>.xz`
-и журнал journal.log находятся в каталоге запуска. Аргумент --interval N
-задаёт интервал при пустой очереди, по умолчанию одна секунда.
+| Таблица | Поля |
+|---------|------|
+| `Profile` | `key`, `timestamp`, `platform`, `user_agent` |
+| `Instruction` | `key`, `timestamp`, `parameter`, `profile`, `stage` |
+| `Reply` | `key`, `timestamp`, `response`, `stage`, `failure`, `instruction`, `cache_hit` |
+
+| Функция | Назначение |
+|---------|------------|
+| `connect(url)` | открыть SQLite и создать таблицы |
+| `create_profile`, `create_instruction` | сохранить запись |
+| `get_profile`, `get_instruction`, `get_reply` | получить запись по ключу |
+| `find_profiles`, `find_instructions`, `find_replies` | найти записи по заданным полям |
+| `take_instruction` | выбрать первую незавершённую задачу и выставить `executing` |
+| `finish_instruction` | сохранить `Reply` и конечный статус одной транзакцией |
+| `select_recent_replies` | сформировать отчёт за восемь минут |
+| `reset` | очистить таблицы для тестов |
+
+Модуль `src/xmlio.py` переводит записи между XML и словарями. Для одной
+записи используются `dump` и `load`, для списков `dump_list` и `load_list`.
+
+### Фоновый процесс (`src/worker.py`)
+
+`run(N)` запускает цикл. `step(N)` берёт первую задачу в состоянии
+`waiting` или `executing`. Задачи в `executing` подбираются повторно
+после перезапуска. При пустой очереди процесс ждёт `N` секунд.
+
+`compress(instruction)` передаёт `parameter` в стандартный ввод `xzpack.py`
+в UTF-8. При успехе путь к файлу записывается в `Reply.response`. При сбое
+сообщение сохраняется в `Reply.failure`. Поле `cache_hit` равно нулю.
+
+Сервер слушает `127.0.0.1:5019`. Файлы `data.sqlite`, `journal.log` и
+каталог `results/` создаются в каталоге запуска. Интервал задаётся как
+`make server N=1` или аргументом `--interval`, по умолчанию одна секунда.
+
+### Клиент (`src/client.py`)
+
+`ApiClient(url)` хранит адрес сервера. Методы `core_api_v2_*` повторяют
+маршруты XML API. Например, `core_api_v2_fetch_reply(key)` возвращает
+список результатов задачи. `send` возвращает код и тело ответа.
+
+`await api.submit_and_wait(parameter, profile)` возвращает одну запись
+`Reply`. При сбое утилиты у записи будет статус `error` и заполнится
+`failure`. Если поток закрылся до конечного события или пришёл ответ
+другого типа, клиент выбрасывает `ApiError`.
 
 ## Сборка и запуск
 
-    make install       # виртуальное окружение и зависимости
-    make examples      # утилита на пяти примерах
-    make server N=1    # сервер и фоновый процесс
-    make demo          # два входных файла по HTTP и SSE, нужен curl
-    make lint          # проверка flake8
-    make test-base     # текущие проверки сервера и отчёт по ветвям
-    make test-client   # проверка submit_and_wait по HTTP и SSE
-    make test          # полный прогон и отчёт по ветвям
-
-Запускать make demo в другом терминале после make server.
+| Команда | Действие |
+|---------|----------|
+| `make install` | создать `.venv` и установить зависимости |
+| `make examples` | проверить утилиту на пяти входах |
+| `make server N=1` | запустить HTTP-сервер и фоновый процесс |
+| `make demo` | передать два файла через API и проверить распаковку. Нужен `curl` |
+| `make test-client` | проверить асинхронный клиент |
+| `make test` | запустить тесты и вывести покрытие по ветвям |
+| `make lint` | проверить стиль Python через `flake8` |
 
 ## Примеры использования
 
-На чистой базе make demo показывает статус сразу после POST, события
-SSE, путь файла и число байтов. В конце каждого примера демо распаковывает
-.xz и сравнивает его содержимое с исходным файлом.
-
-    curl -N -H 'Accept: text/event-stream' \
-        'http://127.0.0.1:5019/core/api/v2/events/instruction?key=1'
-
-Корутина ApiClient.submit_and_wait(parameter, profile) создаёт задачу,
-ждёт конечного статуса по SSE и возвращает запись Reply. При ошибке
-утилиты в failure будет сообщение, а response останется пустым.
+В одном терминале запусти сервер:
 
 ```sh
-PYTHONPATH=src .venv/bin/python - <<'PYCODE'
+make install
+make server N=1
+```
+
+В другом терминале запусти `make demo`. Он читает статусы по SSE и
+проверяет, что после распаковки получились исходные байты.
+
+| Вход | До сжатия, байт | После сжатия, байт |
+|------|---------------|-------------------|
+| `examples/text.txt` | 617 | 408 |
+| `examples/profiles.json` | 5878 | 468 |
+
+Асинхронный вызов из Python. Запусти `PYTHONPATH=src .venv/bin/python`
+при работающем сервере.
+
+```python
 import asyncio
+
 from client import ApiClient
 
 api = ApiClient("http://127.0.0.1:5019")
 profile = api.core_api_v2_save_profile("local", "example")
 reply = asyncio.run(api.submit_and_wait("Привет, XZ!", profile["key"]))
-print(reply)
-PYCODE
+print(reply["stage"], reply["response"])
 ```
 
-Команда make test проверяет API, фоновый процесс и SSE-клиент. В отчёт
-coverage входят шесть модулей приложения. Сценарий demo.py запускается
-отдельно через make demo.
+`make test` проверяет XML API на модели Hypothesis, а SSE-клиент
+через локальный HTTP-сервер. Последний прогон дал 20 успешных тестов и
+покрытие 32 из 32 ветвей в шести модулях приложения.
