@@ -91,15 +91,17 @@ SSE, путь файла и число байтов. В конце каждог�
 ждёт конечного статуса по SSE и возвращает запись Reply. При ошибке
 утилиты в failure будет сообщение, а response останется пустым.
 
-    PYTHONPATH=src .venv/bin/python - <<'PYCODE'
-    import asyncio
-    from client import ApiClient
+```sh
+PYTHONPATH=src .venv/bin/python - <<'PYCODE'
+import asyncio
+from client import ApiClient
 
-    api = ApiClient("http://127.0.0.1:5019")
-    profile = api.core_api_v2_save_profile("local", "example")
-    reply = asyncio.run(api.submit_and_wait("Привет, XZ!", profile["key"]))
-    print(reply)
-    PYCODE
+api = ApiClient("http://127.0.0.1:5019")
+profile = api.core_api_v2_save_profile("local", "example")
+reply = asyncio.run(api.submit_and_wait("Привет, XZ!", profile["key"]))
+print(reply)
+PYCODE
+```
 
 Команда make test проверяет API, фоновый процесс и SSE-клиент. В отчёт
 coverage входят шесть модулей приложения. Сценарий demo.py запускается
