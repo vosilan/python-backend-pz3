@@ -18,7 +18,7 @@ def show_result(api, profile, source):
     stage = task["stage"]
     print(f"\n{source}: Instruction {key}, POST -> {stage}", flush=True)
     subprocess.run(
-        ["curl", "-fsSN", "--max-time", "10",
+        ["curl", "-fsSN", "--connect-timeout", "10",
          "-H", "Accept: text/event-stream",
          f"{URL}{PREFIX}/events/instruction?key={key}"],
         check=True,

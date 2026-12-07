@@ -14,7 +14,7 @@ import xmlio
 PREFIX = "/core/api/v2"
 XML_HEADERS = {"Content-Type": "text/xml", "Accept": "text/xml"}
 EVENT_STREAM = "text/event-stream"
-EVENT_TIMEOUT = 10
+EVENT_TIMEOUT = None
 TERMINAL_EVENTS = (b"data: completed", b"data: error")
 
 

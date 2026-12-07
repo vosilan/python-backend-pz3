@@ -1,6 +1,7 @@
 """Проверки формата потока статусов и переходов фоновой задачи."""
 
 from argparse import ArgumentTypeError
+from http import HTTPStatus
 from unittest.mock import Mock
 
 import pytest
@@ -53,11 +54,12 @@ def test_events_require_sse_accept(queue):
         '/core/api/v2/events/instruction?key=1',
         headers={'Accept': 'text/xml'},
     )
-    assert response.status_code == 406
+    assert response.status_code == HTTPStatus.NOT_ACCEPTABLE
 
 
 def test_interval_parser():
-    assert web.positive_seconds('0.4') == 0.4
+    interval = 0.4
+    assert web.positive_seconds(str(interval)) == interval
     with pytest.raises(ArgumentTypeError):
         web.positive_seconds('0')
     with pytest.raises(ArgumentTypeError):

@@ -13,6 +13,7 @@ import app as web
 from app import app
 from client import ApiClient, ApiError
 import db
+import demo
 import worker
 
 TIMEOUT = 5
@@ -101,3 +102,26 @@ def test_submit_and_wait_requires_event_stream(live_api, monkeypatch):
     monkeypatch.setitem(app.view_functions, 'events', lambda: 'plain')
     with pytest.raises(ApiError, match='не открыл поток'):
         asyncio.run(client.submit_and_wait('abc', profile))
+
+
+def test_demo_round_trip(live_api, monkeypatch, capsys):
+    """Проверить оба входа команды make demo через HTTP и curl."""
+    client, _, requests = live_api
+    examples = Path(__file__).resolve().parents[1] / 'examples'
+    Path('examples').symlink_to(examples, target_is_directory=True)
+    monkeypatch.setattr(demo, 'URL', client.url)
+    watch = web.watch_instruction
+
+    def execute_on_subscription(key):
+        worker.step(web.EVENT_INTERVAL)
+        return watch(key)
+
+    monkeypatch.setattr(web, 'watch_instruction', execute_on_subscription)
+    demo.main()
+
+    output = capsys.readouterr().out
+    for source in demo.INPUTS:
+        assert source in output
+    assert output.count('Распакованные байты совпадают') == len(demo.INPUTS)
+    sse_requests = requests.count((EVENT_PATH, 'text/event-stream'))
+    assert sse_requests == len(demo.INPUTS)

@@ -33,7 +33,8 @@ def test_worker_completes_and_resumes(queue, caplog):
     with caplog.at_level(logging.INFO):
         worker.step(0)
         worker.step(0)
-    for task in (first, second):
+    tasks = (first, second)
+    for task in tasks:
         key = task['key']
         assert db.get_instruction(key)['stage'] == db.COMPLETED
         reply, = db.find_replies(key, {})
@@ -42,7 +43,7 @@ def test_worker_completes_and_resumes(queue, caplog):
         assert reply['failure'] == ''
     assert 'Instruction 1: executing' in caplog.text
     assert 'Instruction 2: completed' in caplog.text
-    assert len(db.select_recent_replies()) == 2
+    assert len(db.select_recent_replies()) == len(tasks)
 
 
 def test_worker_saves_failure(queue):
