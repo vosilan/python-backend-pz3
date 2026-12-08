@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 XZPACK = $(PYTHON) src/xzpack.py
 N ?= 1
 
-.PHONY: install examples server demo test test-base test-client lint
+.PHONY: install examples server demo test test-base test-client lint demo-client
 
 install:
 	python3 -m venv .venv
@@ -34,3 +34,6 @@ test-client:
 
 lint:
 	$(PYTHON) -m flake8 src tests
+
+demo-client:
+	PYTHONPATH=src $(PYTHON) examples/demo_client.py
