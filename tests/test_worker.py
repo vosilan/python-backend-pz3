@@ -11,6 +11,7 @@ import pytest
 from app import app
 import db
 import worker
+import xmlio
 from client import ApiClient
 from xzpack import main
 
@@ -23,7 +24,8 @@ def test_save_only_queues_work(queue):
         headers={'Accept': 'text/xml', 'Content-Type': 'text/xml'},
     )
     assert b'<stage>waiting</stage>' in response.data
-    assert db.find_replies(1, {}) == []
+    instruction = xmlio.load(response.data)
+    assert db.find_replies(instruction['key'], {}) == []
     assert not Path('results').exists()
 
 
@@ -57,10 +59,11 @@ def test_worker_saves_failure(queue):
 
 
 def test_worker_waits_if_queue_is_empty(queue, monkeypatch):
+    interval = 3
     waits = []
     monkeypatch.setattr(worker.time, 'sleep', waits.append)
-    worker.step(3)
-    assert waits == [3]
+    worker.step(interval)
+    assert waits == [interval]
 
 
 def test_worker_handles_missing_executable(queue, monkeypatch):
@@ -74,6 +77,7 @@ def test_worker_handles_missing_executable(queue, monkeypatch):
 
 def test_worker_run_opens_own_connection_and_journal(queue, monkeypatch):
     monkeypatch.setattr(worker.db, 'DATABASE', 'sqlite:///test.sqlite')
+    poll_interval = 2
     visited = []
 
     def stop_after_step(interval):
@@ -82,8 +86,8 @@ def test_worker_run_opens_own_connection_and_journal(queue, monkeypatch):
 
     monkeypatch.setattr(worker, 'step', stop_after_step)
     with pytest.raises(StopIteration):
-        worker.run(2)
-    assert visited == [2]
+        worker.run(poll_interval)
+    assert visited == [poll_interval]
 
 
 def test_xzpack_cli(tmp_path, monkeypatch, capsys):
@@ -102,6 +106,7 @@ def test_xzpack_cli(tmp_path, monkeypatch, capsys):
 def test_reply_endpoint_returns_saved_reply(queue, monkeypatch):
     task = db.create_instruction('abc', queue, db.WAITING)
     db.finish_instruction(task['key'], db.COMPLETED, 'result.xz', '')
+    reply, = db.find_replies(task['key'], {})
     api = ApiClient('http://localhost')
 
     def request(method, path, body, headers=None):
@@ -112,4 +117,4 @@ def test_reply_endpoint_returns_saved_reply(queue, monkeypatch):
         return response.status_code, response.data
 
     monkeypatch.setattr(api, 'send', request)
-    assert api.core_api_v2_inspect_reply(1) == db.get_reply(1)
+    assert api.core_api_v2_inspect_reply(reply['key']) == reply

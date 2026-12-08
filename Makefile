@@ -33,7 +33,7 @@ test-client:
 	$(PYTHON) -m pytest -q tests/test_async_client.py
 
 lint:
-	$(PYTHON) -m flake8 src tests
+	$(PYTHON) -m flake8 src tests examples
 
 demo-client:
 	PYTHONPATH=src $(PYTHON) examples/demo_client.py
